@@ -1,0 +1,9 @@
+# Credentials and local environment: never commit these
+profiles.yml
+set-env.sh
+set-env.ps1
+.env
+code/
+logs/
+*.p8
+*.pem

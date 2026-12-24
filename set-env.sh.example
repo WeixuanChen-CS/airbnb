@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Copy to set-env.sh (git-ignored), fill in the values, then run:  . set-env.sh
+# Never commit real values. Keep the key file outside the repository.
+export SNOWFLAKE_ACCOUNT="<your-account-identifier>"
+export DBT_USER="dbt"
+export PRIVATE_KEY_PASSPHRASE="<passphrase>"
+export PRIVATE_KEY="$(cat "$HOME/.snowflake/rsa_key.p8")"
