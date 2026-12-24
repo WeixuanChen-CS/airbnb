@@ -13,9 +13,15 @@ permissions:
   contents: read
   actions: read
 
+# Never run two prod deployments at once. Later runs wait for the current one
+# instead of cancelling it, so a half-finished `dbt build` is never interrupted.
+concurrency:
+  group: prod-deploy
+  cancel-in-progress: false
+
 jobs:
   build:
-    name: Production deps and build
+    name: Production deps, build, freshness and docs
     if: github.repository != 'nordquant/complete-dbt-bootcamp-zero-to-hero'
     runs-on: ubuntu-latest
     env:
@@ -34,9 +40,65 @@ jobs:
       - run: uv sync
       - run: cd airbnb && uv run dbt deps --profiles-dir _prod_profiles --target prod
       - run: cd airbnb && uv run dbt build --profiles-dir _prod_profiles --target prod
+
+      # Uploaded right after the build so PR slim CI (state:modified+ --defer)
+      # always has a manifest, even if a later docs/freshness step fails.
       - name: Upload prod target as artifact
         uses: actions/upload-artifact@v4
         with:
           name: prod-target
           path: airbnb/target/
           retention-days: 90
+
+      # Non-blocking: the raw data in this project is a static course dataset,
+      # so it is expected to report as stale. For a live source, drop
+      # `continue-on-error` to turn this into a hard gate.
+      - name: Check source freshness
+        id: freshness
+        continue-on-error: true
+        run: cd airbnb && uv run dbt source freshness --profiles-dir _prod_profiles --target prod
+
+      - name: Publish freshness results to the job summary
+        if: always()
+        run: |
+          f=airbnb/target/sources.json
+          if [ -f "$f" ]; then
+            {
+              echo "### Source freshness"
+              echo
+              echo "| Source | Status | Age (hours) |"
+              echo "|---|---|---|"
+              jq -r '.results[] | "| \(.unique_id) | \(.status) | \((.max_loaded_at_time_ago_in_s / 3600) | floor) |"' "$f"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No sources.json produced; freshness step did not complete." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Generate dbt docs (single-file static site)
+        run: cd airbnb && uv run dbt docs generate --static --profiles-dir _prod_profiles --target prod
+
+      - name: Prepare docs site
+        run: |
+          mkdir -p airbnb/site
+          cp airbnb/target/static_index.html airbnb/site/index.html
+
+      - name: Upload docs site for GitHub Pages
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: airbnb/site
+
+  deploy-docs:
+    name: Publish dbt docs to GitHub Pages
+    needs: build
+    if: github.repository != 'nordquant/complete-dbt-bootcamp-zero-to-hero'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
